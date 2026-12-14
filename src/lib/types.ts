@@ -29,7 +29,11 @@ export interface Email {
   // Legacy field (kept for backwards compat, migrate to dev_fee_txid)
   tx_id?: string | null
 
-  // Attachment
+  // Attachments (inbound emails can carry several)
+  attachments?: EmailAttachment[] | null
+  resend_email_id?: string | null
+
+  // Legacy single attachment
   attachment?: string | null
   attachment_url?: string | null
   attachment_name?: string | null
@@ -37,6 +41,16 @@ export interface Email {
 
   // Kaspa legacy (from original schema)
   kaspa_txid?: string | null
+}
+
+export interface EmailAttachment {
+  name: string
+  type: string
+  size: number
+  url: string
+  path?: string
+  inline?: boolean
+  content_id?: string | null
 }
 
 export interface MinerAddress {

@@ -1,0 +1,4 @@
+# Resend cannot send a Supabase JWT, so the webhook must be public.
+# Authenticity is checked via the Svix signature (RESEND_WEBHOOK_SECRET) instead.
+[functions.receive-kasmail]
+verify_jwt = false

@@ -4,6 +4,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom'
 import { supabase } from '../lib/supabaseClient'
 import { getCurrentKaswareAddress } from '../lib/kaspa'
 import type { Email, Profile } from '../lib/types'
+import EmailContent from '../components/EmailContent'
 import {
   ArrowLeft,
   Clock,
@@ -35,7 +36,7 @@ export default function EmailView() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
-  const [expandedHeaders, setExpandedHeaders] = useState(false)
+  const [expandedHeaders, setExpandedHeaders] = useState(true)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   useEffect(() => {
@@ -365,9 +366,7 @@ export default function EmailView() {
 
             {/* Email Body */}
             <div className="p-6 lg:p-8">
-              <div className="whitespace-pre-wrap leading-relaxed text-gray-200 text-sm">
-                {email.body}
-              </div>
+              <EmailContent email={email} />
 
               {/* Reply Section */}
               <div className="mt-8 pt-6 border-t border-gray-800/40">
@@ -383,7 +382,7 @@ export default function EmailView() {
                   </div>
 
                   <button
-                    onClick={() => navigate(`/compose?reply=${email.id}`)}
+                    onClick={() => navigate(`/compose/reply/${email.id}`)}
                     className="px-6 py-2.5 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 rounded-xl font-semibold text-sm transition-all hover:scale-[1.02] shadow-lg shadow-emerald-500/20"
                   >
                     Reply to Message

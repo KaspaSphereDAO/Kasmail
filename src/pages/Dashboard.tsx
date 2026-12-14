@@ -3,8 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabaseClient'
 import { getCurrentKaswareAddress, hasMinimumKAS } from '../lib/kaspa'
 import type { Email } from '../lib/types'
+import { getAttachments, isPlaceholderBody } from '../lib/attachments'
 import {
-  Search, Mail, RefreshCw, Globe, User, Send,
+  Search, Mail, RefreshCw, Globe, User, Send, Paperclip,
   Inbox, AlertTriangle, PenSquare
 } from 'lucide-react'
 
@@ -262,6 +263,9 @@ export default function Dashboard() {
                             <span className="shrink-0 px-1.5 py-0.5 text-[10px] bg-purple-500/70 text-white rounded-full font-bold">EXT</span>
                           )}
                         </div>
+                        {getAttachments(email).some(a => !a.inline) && (
+                          <Paperclip className="w-3.5 h-3.5 text-gray-500 shrink-0 ml-auto" />
+                        )}
                         <span className="text-xs text-gray-500 whitespace-nowrap ml-2">
                           {new Date(email.created_at).toLocaleString([], {
                             month: 'short', day: 'numeric',
@@ -275,7 +279,7 @@ export default function Dashboard() {
                       </p>
 
                       <p className="text-gray-500 text-xs line-clamp-1">
-                        {(email.body || '').replace(/\n/g, ' ').slice(0, 120)}
+                        {(isPlaceholderBody(email.body) ? '' : email.body || '').replace(/\n/g, ' ').slice(0, 120)}
                       </p>
                     </div>
                   </div>

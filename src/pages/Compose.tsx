@@ -68,8 +68,10 @@ export default function Compose() {
         .single()
 
       if (data) {
-        setTo(data.from_wallet)
-        setSubject(`Re: ${data.subject || '(no subject)'}`)
+        setTo(data.from_wallet.replace(/^external:/, ''))
+        setSubject(
+          /^re:/i.test(data.subject || '') ? data.subject : `Re: ${data.subject || '(no subject)'}`
+        )
         setBody(`\n\nOriginal message:\n${data.body}`)
       }
     }
