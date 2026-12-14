@@ -58,6 +58,15 @@ interface ReceivedEmail {
   created_at: string
 }
 
+interface WebhookData {
+  email_id: string
+  from: string
+  to: string[] | string
+  cc?: string[] | null
+  subject: string | null
+  created_at: string
+}
+
 interface ReceivedAttachment {
   id: string
   filename: string | null
@@ -81,7 +90,9 @@ async function resend<T>(path: string): Promise<T> {
     headers: { Authorization: `Bearer ${RESEND_API_KEY}` },
   })
   if (!res.ok) {
-    throw new Error(`Resend GET ${path} failed (${res.status}): ${await res.text()}`)
+    // Status first so it's visible in Resend's truncated webhook log.
+    // 401/403 here usually means RESEND_API_KEY is "Sending access" only — it needs Full access.
+    throw new Error(`Resend ${res.status} ${await res.text()} (GET ${path})`)
   }
   return (await res.json()) as T
 }
@@ -159,6 +170,9 @@ function htmlToText(html: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
+
+const isPlaceholder = (body: string | null) =>
+  (body ?? '').trim().toLowerCase() === PLACEHOLDER_BODY
 
 function safeFilename(name: string): string {
   return name.replace(/[^\w.\-]+/g, '_').slice(0, 120) || 'file'
@@ -265,51 +279,79 @@ async function fetchContent(emailId: string) {
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
-async function handleReceived(emailId: string) {
-  // Webhooks can be retried — skip if already stored
+/** Content fields, or a placeholder (keeping resend_email_id for backfill) if Resend fails. */
+async function fetchContentSafe(emailId: string) {
+  try {
+    return { fields: (await fetchContent(emailId)).fields, contentError: null }
+  } catch (err) {
+    const contentError = err instanceof Error ? err.message : String(err)
+    console.error(`[receive] could not fetch content for ${emailId}: ${contentError}`)
+    return {
+      fields: { body: PLACEHOLDER_BODY, resend_email_id: emailId },
+      contentError,
+    }
+  }
+}
+
+async function handleReceived(meta: WebhookData) {
+  const emailId = meta.email_id
+
+  // Webhooks can be retried — if already stored, only fill in missing content
   const { data: existing } = await supabase
     .from('emails')
-    .select('id')
+    .select('id, body')
     .eq('resend_email_id', emailId)
-    .limit(1)
-  if (existing?.length) return json({ ok: true, duplicate: true })
+  if (existing?.length) {
+    const empty = existing.filter((r) => isPlaceholder(r.body))
+    if (!empty.length) return json({ ok: true, duplicate: true })
+    const { fields, contentError } = await fetchContentSafe(emailId)
+    if (contentError) return json({ ok: true, duplicate: true, content_error: contentError })
+    const { error } = await supabase
+      .from('emails')
+      .update(fields)
+      .in('id', empty.map((r) => r.id))
+    if (error) throw error
+    return json({ ok: true, filled: empty.length })
+  }
 
-  const { email, fields } = await fetchContent(emailId)
-
-  const to = Array.isArray(email.to) ? email.to : [email.to]
-  const recipients = await resolveRecipients([...to, ...(email.cc ?? [])])
+  // Sender, recipients and subject come from the webhook itself, so the email is
+  // always delivered — even if the Resend Receiving API call below fails.
+  const to = Array.isArray(meta.to) ? meta.to : [meta.to]
+  const recipients = await resolveRecipients([...to, ...(meta.cc ?? [])])
   if (!recipients.length) {
     return json({ ok: true, stored: 0, reason: 'no matching KasMail recipient' })
   }
 
+  const { fields, contentError } = await fetchContentSafe(emailId)
+
   const rows = recipients.map((wallet) => ({
-    from_wallet: `external:${extractAddress(email.from)}`,
+    from_wallet: `external:${extractAddress(meta.from)}`,
     to_wallet: wallet,
-    subject: email.subject || '(No subject)',
+    subject: meta.subject || '(No subject)',
     read: false,
     archived: false,
-    created_at: email.created_at || new Date().toISOString(),
+    created_at: meta.created_at || new Date().toISOString(),
     ...fields,
   }))
 
   const { error } = await supabase.from('emails').insert(rows)
   if (error) throw error
 
+  const attachmentCount = 'attachments' in fields ? fields.attachments?.length ?? 0 : 0
   console.log(
     `[receive] stored ${emailId} for ${rows.length} recipient(s), ` +
-      `${fields.attachments?.length ?? 0} attachment(s)`
+      `${attachmentCount} attachment(s)${contentError ? ' — CONTENT MISSING' : ''}`
   )
-  return json({ ok: true, stored: rows.length })
+  return json({ ok: true, stored: rows.length, content_error: contentError })
 }
 
 /** Re-fetch content for rows that were saved as "(no content)" by the old handler. */
 async function handleBackfill() {
   const { data: broken, error } = await supabase
     .from('emails')
-    .select('id, from_wallet, subject, created_at')
+    .select('id, from_wallet, subject, created_at, resend_email_id')
     .like('from_wallet', 'external:%')
     .ilike('body', PLACEHOLDER_BODY)
-    .is('resend_email_id', null)
   if (error) throw error
   if (!broken?.length) return json({ ok: true, fixed: 0, message: 'nothing to backfill' })
 
@@ -329,6 +371,19 @@ async function handleBackfill() {
 
   const results: { id: string; status: string }[] = []
   for (const row of broken) {
+    // Rows from this handler already know their Resend id
+    if (row.resend_email_id) {
+      try {
+        const { fields } = await fetchContent(row.resend_email_id)
+        const { error: upErr } = await supabase.from('emails').update(fields).eq('id', row.id)
+        if (upErr) throw upErr
+        results.push({ id: row.id, status: 'fixed' })
+      } catch (err) {
+        results.push({ id: row.id, status: `error: ${err instanceof Error ? err.message : err}` })
+      }
+      continue
+    }
+
     // Old rows may hold the raw header, e.g. "Jane <jane@x.com>"
     const sender = extractAddress(row.from_wallet.replace('external:', ''))
     const rowTime = new Date(row.created_at).getTime()
@@ -395,7 +450,7 @@ Deno.serve(async (req) => {
       return json({ ok: true, ignored: event.type ?? 'unknown' })
     }
 
-    return await handleReceived(event.data.email_id)
+    return await handleReceived(event.data as WebhookData)
   } catch (err) {
     console.error('[receive] error:', err)
     // 500 makes Resend retry the webhook later
